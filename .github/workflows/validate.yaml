@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   tests:
     runs-on: "ubuntu-latest"
@@ -40,6 +44,8 @@ jobs:
         uses: "hacs/action@main"
         with:
           category: "integration"
+          # Development fork only: publishing metadata belongs to the upstream repository.
+          ignore: ${{ github.repository == 'iamhasantan/ha_magiqtouch' && 'topics issues' || '' }}
 
   validate-hassfest:
     runs-on: "ubuntu-latest"
