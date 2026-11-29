@@ -1,24 +1,33 @@
 {
-    "config": {
-        "abort": {
-            "already_configured": "Device is already configured"
-        },
-        "error": {
-            "cannot_connect": "Failed to connect",
-            "invalid_auth": "Invalid authentication",
-            "invalid_system_time": "Please check the clock on your HA server",
-            "unknown": "Unexpected error"
-        },
-        "step": {
-            "user": {
-                "data": {
-                    "password": "Password",
-                    "username": "Email / User"
-                },
-                "title": "Seeley MagIQtouch login"
-            }
-        }
+  "config": {
+    "abort": {
+      "already_configured": "Device is already configured",
+      "reauth_successful": "Reauthentication successful",
+      "wrong_device": "The credentials belong to a different controller"
     },
+    "error": {
+      "cannot_connect": "Failed to connect",
+      "invalid_auth": "Invalid authentication",
+      "invalid_system_time": "Please check the clock on your HA server",
+      "unknown": "Unexpected error"
+    },
+    "step": {
+      "user": {
+        "data": {
+          "password": "Password",
+          "username": "Email / User"
+        },
+        "title": "Seeley MagIQtouch login"
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate MagIQtouch",
+        "description": "Enter the current password for your existing MagIQtouch account.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    }
+  },
   "options": {
     "step": {
       "init": {
