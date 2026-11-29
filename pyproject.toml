@@ -5,12 +5,9 @@ description = ""
 authors = [
     { name = "Andrew Leech", email = "andrew@alelec.net" }
 ]
+requires-python = ">=3.14"
 dependencies = [
-"mandate==2.0.1",
-"aiohttp==3.9.3",
-"requests==2.31.0",
-"async-timeout",
-"homeassistant==2024.2.5",
+    "homeassistant>=2026.11.0,<2026.12.0",
 ]
 
 [project.optional-dependencies]
