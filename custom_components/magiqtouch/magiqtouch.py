@@ -20,6 +20,8 @@ from itertools import chain
 from pathlib import Path
 from typing import Callable, List
 
+from homeassistant.exceptions import ConfigEntryAuthFailed
+
 from homeassistant.const import (
     UnitOfTemperature,
 )
@@ -131,12 +133,15 @@ class MagIQtouch_Driver:
             return self._httpsession
 
     async def startup(self):
-        await self.login()
+        if not self.logged_in and not await self.login():
+            raise ConfigEntryAuthFailed("MagIQtouch authentication rejected")
         await self.get_system_details()
 
         # await self.full_refresh(initial=True)
 
     async def login(self):
+        self.logged_in = False
+        self._AccessToken = self._RefreshToken = self._IdToken = None
         _LOGGER.info("Logging in...")
         try:
             ## First, login to cognito with MagiqTouch user/pass
@@ -152,7 +157,7 @@ class MagIQtouch_Driver:
 
         except Exception as ex:
             if "UserNotFoundException" in str(ex) or "NotAuthorizedException" in str(ex):
-                _LOGGER.exception("Error with login email/password", ex)
+                _LOGGER.warning("MagIQtouch authentication rejected")
                 return False
             raise
 
@@ -320,9 +325,9 @@ class MagIQtouch_Driver:
 
     async def get_system_details(self):
         ## Get system data & MACADDRESS
+        redacted = content = None
         try:
             headers = await self._get_auth(self._IdToken)
-            redacted = content = None
             async with self.httpsession.get(
                 ApiUrl + "devices/system",
                 headers=headers,  # {"Authorization": self._cognito.id_token},
