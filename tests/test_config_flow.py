@@ -58,3 +58,46 @@ async def test_validate_input_classifies_connection_error(monkeypatch) -> None:
         )
 
     assert raised.value.__cause__ is error
+
+
+@pytest.mark.asyncio
+async def test_reauth_updates_existing_entry(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    flow = config_flow.ConfigFlow()
+    entry = SimpleNamespace(data={
+        "username": "test@example.invalid",
+        "password": "old",
+        "system_state": {"Wifi_Module": {"MacAddressId": "synthetic"}},
+    })
+    flow._get_reauth_entry = Mock(return_value=entry)
+    flow.hass = Mock()
+    flow.async_update_reload_and_abort = Mock(return_value={"type": "abort"})
+    validate = AsyncMock(return_value=entry.data)
+    monkeypatch.setattr(config_flow, "validate_input", validate)
+    await flow.async_step_reauth_confirm({"password": "new"})
+    flow.async_update_reload_and_abort.assert_called_once_with(
+        entry, data_updates={"password": "new"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_reauth_rejects_different_controller(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    flow = config_flow.ConfigFlow()
+    entry = SimpleNamespace(data={
+        "username": "test@example.invalid",
+        "password": "old",
+        "system_state": {"Wifi_Module": {"MacAddressId": "original"}},
+    })
+    flow._get_reauth_entry = Mock(return_value=entry)
+    flow.hass = Mock()
+    flow.async_abort = Mock(return_value={"type": "abort"})
+    flow.async_update_reload_and_abort = Mock()
+    monkeypatch.setattr(config_flow, "validate_input", AsyncMock(return_value={
+        "system_state": {"Wifi_Module": {"MacAddressId": "different"}}
+    }))
+    await flow.async_step_reauth_confirm({"password": "new"})
+    flow.async_abort.assert_called_once_with(reason="wrong_device")
+    flow.async_update_reload_and_abort.assert_not_called()
