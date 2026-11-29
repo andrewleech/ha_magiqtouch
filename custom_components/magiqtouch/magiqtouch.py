@@ -1,10 +1,3 @@
-if __name__ == "__main__":
-    import sys
-    from pathlib import Path
-
-    __vendor__ = str(Path(__file__).parent / "vendor")
-    sys.path.append(__vendor__)
-
 import argparse
 import copy
 import json
@@ -12,7 +5,8 @@ import time
 import asyncio
 import logging
 import aiohttp
-from mandate import Cognito
+from .vendor.mandate import Cognito
+from .vendor.mandate.client import CognitoError
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -155,8 +149,8 @@ class MagIQtouch_Driver:
 
             await self._cognito.authenticate(self._password)
 
-        except Exception as ex:
-            if "UserNotFoundException" in str(ex) or "NotAuthorizedException" in str(ex):
+        except CognitoError as ex:
+            if ex.error_type in ("UserNotFoundException", "NotAuthorizedException"):
                 _LOGGER.warning("MagIQtouch authentication rejected")
                 return False
             raise
@@ -233,7 +227,8 @@ class MagIQtouch_Driver:
                 for _job in list(self.jobs):
                     if _job.ws and not _job.checker:
                         await _job.ws.close()
-                        self.jobs.remove(_job)
+                        if _job in self.jobs:
+                            self.jobs.remove(_job)
 
                 self.jobs.append(job)
 
@@ -332,6 +327,7 @@ class MagIQtouch_Driver:
                 ApiUrl + "devices/system",
                 headers=headers,  # {"Authorization": self._cognito.id_token},
             ) as rsp:
+                rsp.raise_for_status()
                 system_data = (await rsp.json())[0]
                 if not isinstance(system_data, dict):
                     content = await rsp.text()
@@ -364,7 +360,15 @@ class MagIQtouch_Driver:
             self.device_name = self.config_entry.data.get(CONF.TITLE, self.device_name)
 
     async def _get_token(self):
-        await self._cognito.check_token(renew=True)
+        if not self.logged_in and not await self.login():
+            raise ConfigEntryAuthFailed("MagIQtouch authentication rejected")
+        try:
+            await self._cognito.check_token(renew=True)
+        except CognitoError as exc:
+            if exc.error_type not in ("NotAuthorizedException", "UserNotFoundException"):
+                raise
+            if not await self.login():
+                raise ConfigEntryAuthFailed("MagIQtouch authentication rejected") from exc
         return self._cognito.id_token
 
     async def _get_auth(self, token=None):
@@ -411,7 +415,11 @@ class MagIQtouch_Driver:
             raise asyncio.TimeoutError("MagIQtouch state refresh was not confirmed")
         if initial or self._config_update_required:
             self.update_zone_list()
-            asyncio.create_task(self.save_config_data())
+            if initial:
+                self._config_update_required = False
+                await self.save_config_data()
+            else:
+                self.create_task(self.save_config_data())
 
     async def save_config_data(self):
         if self.hass and self.config_entry:
@@ -450,8 +458,7 @@ class MagIQtouch_Driver:
 
     def new_remote_props(self, state=None):
         state = state or self.current_state
-        now = datetime.utcnow()
-        timestamp = int(now.replace(tzinfo=timezone.utc).timestamp() * 1000)
+        timestamp = int(datetime.now(timezone.utc).timestamp() * 1000)
         state.timestamp = timestamp
 
         data = {
