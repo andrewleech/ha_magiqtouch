@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 from itertools import chain
-from pathlib import Path
 from typing import Callable, List
 
 from homeassistant.exceptions import ConfigEntryAuthFailed
