@@ -56,7 +56,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call
     """Handle a config flow for Seeley MagIQtouch."""
 
     VERSION = 1
-    CONNECTION_CLASS = config_entries.CONN_CLASS_CLOUD_POLL
 
     async def async_step_user(self, user_input=None):
         """Handle the initial step."""
@@ -97,7 +96,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> Dict[str, Any]:
         """Manage the options."""
         if user_input is not None:
-            return self.async_create_entry(title="Settings", options=user_input)
+            return self.async_create_entry(title="Settings", data=user_input)
 
         current_options = self.config_entry.options or {}
 
