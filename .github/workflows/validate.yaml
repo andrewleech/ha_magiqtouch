@@ -13,14 +13,20 @@ permissions:
 jobs:
   tests:
     runs-on: "ubuntu-latest"
+    strategy:
+      fail-fast: false
+      matrix:
+        homeassistant: ["2026.11.0", "2026.11.*"]
     steps:
       - uses: "actions/checkout@v5"
       - uses: "actions/setup-python@v6"
         with:
-          python-version: "3.11"
+          python-version: "3.14"
           cache: "pip"
       - name: Install test dependencies
-        run: python -m pip install -e ".[test]"
+        run: python -m pip install -e ".[test]" "homeassistant==${{ matrix.homeassistant }}"
+      - name: Compile integration
+        run: python -m compileall -q custom_components/magiqtouch
       - name: Run tests
         run: python -m pytest -q
       - name: Run Ruff
