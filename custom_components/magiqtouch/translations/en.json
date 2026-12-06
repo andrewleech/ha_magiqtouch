@@ -21,9 +21,10 @@
       },
       "reauth_confirm": {
         "title": "Reauthenticate MagIQtouch",
-        "description": "Enter the current password for your existing MagIQtouch account.",
+        "description": "Enter the email and current password for your existing MagIQtouch controller.",
         "data": {
-          "password": "Password"
+          "password": "Password",
+          "username": "Email / User"
         }
       }
     }

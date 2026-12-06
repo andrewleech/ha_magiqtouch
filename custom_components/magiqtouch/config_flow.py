@@ -92,10 +92,17 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call
     async def async_step_reauth_confirm(self, user_input=None):
         """Validate replacement credentials without replacing the entry."""
         entry = self._get_reauth_entry()
-        schema = vol.Schema({vol.Required(CONF.PASSWORD): str})
+        schema = vol.Schema({
+            vol.Required(CONF.USERNAME, default=entry.data[CONF.USERNAME]): str,
+            vol.Required(CONF.PASSWORD): str,
+        })
         errors = {}
         if user_input is not None:
-            data = {**entry.data, CONF.PASSWORD: user_input[CONF.PASSWORD]}
+            data = {
+                **entry.data,
+                CONF.USERNAME: user_input[CONF.USERNAME],
+                CONF.PASSWORD: user_input[CONF.PASSWORD],
+            }
             try:
                 info = await validate_input(self.hass, data)
             except InvalidAuth:
@@ -114,7 +121,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call
                 if old_mac and old_mac != new_mac:
                     return self.async_abort(reason="wrong_device")
                 return self.async_update_reload_and_abort(
-                    entry, data_updates={CONF.PASSWORD: user_input[CONF.PASSWORD]}
+                    entry, data_updates={
+                        CONF.USERNAME: data[CONF.USERNAME],
+                        CONF.PASSWORD: data[CONF.PASSWORD],
+                    }
                 )
         return self.async_show_form(
             step_id="reauth_confirm", data_schema=schema, errors=errors

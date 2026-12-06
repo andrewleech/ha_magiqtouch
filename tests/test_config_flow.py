@@ -75,9 +75,14 @@ async def test_reauth_updates_existing_entry(monkeypatch) -> None:
     flow.async_update_reload_and_abort = Mock(return_value={"type": "abort"})
     validate = AsyncMock(return_value=entry.data)
     monkeypatch.setattr(config_flow, "validate_input", validate)
-    await flow.async_step_reauth_confirm({"password": "new"})
+    await flow.async_step_reauth_confirm({
+        "username": "updated@example.invalid", "password": "new"
+    })
+    validate.assert_awaited_once_with(flow.hass, {
+        **entry.data, "username": "updated@example.invalid", "password": "new",
+    })
     flow.async_update_reload_and_abort.assert_called_once_with(
-        entry, data_updates={"password": "new"}
+        entry, data_updates={"username": "updated@example.invalid", "password": "new"}
     )
 
 
@@ -98,6 +103,8 @@ async def test_reauth_rejects_different_controller(monkeypatch) -> None:
     monkeypatch.setattr(config_flow, "validate_input", AsyncMock(return_value={
         "system_state": {"Wifi_Module": {"MacAddressId": "different"}}
     }))
-    await flow.async_step_reauth_confirm({"password": "new"})
+    await flow.async_step_reauth_confirm({
+        "username": "different@example.invalid", "password": "new"
+    })
     flow.async_abort.assert_called_once_with(reason="wrong_device")
     flow.async_update_reload_and_abort.assert_not_called()

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 import aiohttp
 
@@ -8,6 +9,8 @@ from jwt import InvalidTokenError
 from .aws_srp import AWSSRP
 from .exceptions import TokenVerificationException, ForceChangePasswordException
 
+
+_LOGGER = logging.getLogger('magiqtouch')
 
 COGNITO_URL = 'https://cognito-idp.{}.amazonaws.com/'
 COGNITO_HEADERS = {
@@ -54,6 +57,8 @@ class Cognito(object):
             data = await resp.json(content_type=None)
             if '__type' in data:
                 error_type = data['__type'].rsplit('#', 1)[-1]
+                # Do not log the payload, account identifiers, tokens or AWS message.
+                _LOGGER.warning("Cognito request %s failed: %s", target, error_type)
                 raise CognitoError(error_type, data.get('message', ''))
             resp.raise_for_status()
             return data
@@ -144,18 +149,22 @@ class Cognito(object):
                     'The %s challenge is not supported' % response.get('ChallengeName'))
 
             challenge_response = await asyncio.to_thread(
-                aws.process_challenge, response['ChallengeParameters'])
+                aws.process_challenge, response['ChallengeParameters'], auth_params)
 
             tokens = await self._cognito_post(session, 'RespondToAuthChallenge', {
                 'ClientId': self.client_id,
                 'ChallengeName': aws.PASSWORD_VERIFIER_CHALLENGE,
                 'ChallengeResponses': challenge_response,
+                **({'Session': response['Session']} if response.get('Session') else {}),
             })
 
         if tokens.get('ChallengeName') == aws.NEW_PASSWORD_REQUIRED_CHALLENGE:
             raise ForceChangePasswordException(
                 'Change password before authenticating')
 
+        if 'AuthenticationResult' not in tokens:
+            raise NotImplementedError(
+                'The %s challenge is not supported' % tokens.get('ChallengeName'))
         await self.verify_token(tokens['AuthenticationResult']['IdToken'],
                                 'id_token', 'id')
         self.refresh_token = tokens['AuthenticationResult']['RefreshToken']
