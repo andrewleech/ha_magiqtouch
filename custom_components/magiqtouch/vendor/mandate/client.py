@@ -1,11 +1,16 @@
-import datetime
+import asyncio
+import logging
+import time
 import aiohttp
 
-from jose import jwt, JWTError
+import jwt
+from jwt import InvalidTokenError
 
 from .aws_srp import AWSSRP
 from .exceptions import TokenVerificationException, ForceChangePasswordException
 
+
+_LOGGER = logging.getLogger('magiqtouch')
 
 COGNITO_URL = 'https://cognito-idp.{}.amazonaws.com/'
 COGNITO_HEADERS = {
@@ -52,7 +57,10 @@ class Cognito(object):
             data = await resp.json(content_type=None)
             if '__type' in data:
                 error_type = data['__type'].rsplit('#', 1)[-1]
+                # Do not log the payload, account identifiers, tokens or AWS message.
+                _LOGGER.warning("Cognito request %s failed: %s", target, error_type)
                 raise CognitoError(error_type, data.get('message', ''))
+            resp.raise_for_status()
             return data
 
     def _get_session(self):
@@ -80,17 +88,20 @@ class Cognito(object):
 
     async def verify_token(self, token, id_name, token_use):
         kid = jwt.get_unverified_header(token).get('kid')
-        unverified_claims = jwt.get_unverified_claims(token)
+        unverified_claims = jwt.decode(token, options={'verify_signature': False})
         token_use_verified = unverified_claims.get('token_use') == token_use
         if not token_use_verified:
             raise TokenVerificationException(
                 'Your {} token use could not be verified.')
-        hmac_key = await self.get_key(kid)
+        hmac_key = jwt.PyJWK(await self.get_key(kid)).key
         try:
             verified = jwt.decode(token, hmac_key, algorithms=['RS256'],
-                                  audience=unverified_claims.get('aud'),
-                                  issuer=unverified_claims.get('iss'))
-        except JWTError:
+                                  audience=self.client_id if token_use == 'id' else None,
+                                  issuer=f'https://cognito-idp.{self.user_pool_region}.amazonaws.com/{self.user_pool_id}',
+                                  options={'verify_aud': token_use == 'id'})
+            if token_use == 'access' and verified.get('client_id') != self.client_id:
+                raise InvalidTokenError('Unexpected Cognito client ID')
+        except InvalidTokenError:
             raise TokenVerificationException(
                 'Your {} token could not be verified.')
         setattr(self, id_name, token)
@@ -105,10 +116,9 @@ class Cognito(object):
         """
         if not self.access_token:
             raise AttributeError('Access Token Required to Check Token')
-        now = datetime.datetime.now()
-        dec_access_token = jwt.get_unverified_claims(self.access_token)
+        dec_access_token = jwt.decode(self.access_token, options={'verify_signature': False})
 
-        if now > datetime.datetime.fromtimestamp(dec_access_token['exp']):
+        if time.time() + 60 >= dec_access_token['exp']:
             expired = True
             if renew:
                 await self.renew_access_token()
@@ -121,11 +131,11 @@ class Cognito(object):
         Authenticate the user using the SRP protocol
         :param password: The user's password
         """
-        aws = AWSSRP(username=self.username, password=password,
-                     pool_id=self.user_pool_id,
-                     client_id=self.client_id,
-                     client_secret=self.client_secret)
-        auth_params = aws.get_auth_params()
+        aws = await asyncio.to_thread(
+            AWSSRP, username=self.username, password=password,
+            pool_id=self.user_pool_id, client_id=self.client_id,
+            client_secret=self.client_secret)
+        auth_params = await asyncio.to_thread(aws.get_auth_params)
 
         async with self._get_session() as session:
             response = await self._cognito_post(session, 'InitiateAuth', {
@@ -138,19 +148,23 @@ class Cognito(object):
                 raise NotImplementedError(
                     'The %s challenge is not supported' % response.get('ChallengeName'))
 
-            challenge_response = aws.process_challenge(
-                response['ChallengeParameters'])
+            challenge_response = await asyncio.to_thread(
+                aws.process_challenge, response['ChallengeParameters'], auth_params)
 
             tokens = await self._cognito_post(session, 'RespondToAuthChallenge', {
                 'ClientId': self.client_id,
                 'ChallengeName': aws.PASSWORD_VERIFIER_CHALLENGE,
                 'ChallengeResponses': challenge_response,
+                **({'Session': response['Session']} if response.get('Session') else {}),
             })
 
         if tokens.get('ChallengeName') == aws.NEW_PASSWORD_REQUIRED_CHALLENGE:
             raise ForceChangePasswordException(
                 'Change password before authenticating')
 
+        if 'AuthenticationResult' not in tokens:
+            raise NotImplementedError(
+                'The %s challenge is not supported' % tokens.get('ChallengeName'))
         await self.verify_token(tokens['AuthenticationResult']['IdToken'],
                                 'id_token', 'id')
         self.refresh_token = tokens['AuthenticationResult']['RefreshToken']
@@ -172,8 +186,10 @@ class Cognito(object):
                 'AuthParameters': auth_params,
             })
 
-        self.access_token = refresh_response['AuthenticationResult']['AccessToken']
-        self.id_token = refresh_response['AuthenticationResult']['IdToken']
+        await self.verify_token(refresh_response['AuthenticationResult']['AccessToken'],
+                                'access_token', 'access')
+        await self.verify_token(refresh_response['AuthenticationResult']['IdToken'],
+                                'id_token', 'id')
         self.token_type = refresh_response['AuthenticationResult']['TokenType']
 
     def _add_secret_hash(self, parameters, key):

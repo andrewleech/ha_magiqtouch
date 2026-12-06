@@ -3,7 +3,6 @@ import binascii
 import datetime
 import hashlib
 import hmac
-import re
 import os
 
 from .exceptions import ForceChangePasswordException
@@ -182,15 +181,28 @@ class AWSSRP(object):
                             hashlib.sha256)
         return base64.b64encode(hmac_obj.digest()).decode('utf-8')
 
-    def process_challenge(self, challenge_parameters):
+    @staticmethod
+    def get_cognito_formatted_timestamp(value):
+        """Use the Cognito wire format independently of the process locale."""
+        weekdays = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+        months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        value = value.astimezone(datetime.timezone.utc)
+        return (f"{weekdays[value.weekday()]} {months[value.month - 1]} {value.day} "
+                f"{value.hour:02d}:{value.minute:02d}:{value.second:02d} UTC {value.year}")
+
+    def process_challenge(self, challenge_parameters, request_parameters=None):
         user_id_for_srp = challenge_parameters['USER_ID_FOR_SRP']
         salt_hex = challenge_parameters['SALT']
         srp_b_hex = challenge_parameters['SRP_B']
         secret_block_b64 = challenge_parameters['SECRET_BLOCK']
-        # re strips leading zero from a day number (required by AWS Cognito)
-        timestamp = re.sub(r" 0(\d) ", r" \1 ",
-                           datetime.datetime.utcnow().strftime
-                           ("%a %b %d %H:%M:%S UTC %Y"))
+        # The SRP identity and challenge response username need not be the same.
+        # Match pycognito's server-username handling and original request fallback.
+        internal_username = challenge_parameters.get("USERNAME") or (
+            request_parameters or {}
+        ).get("USERNAME", self.username)
+        timestamp = self.get_cognito_formatted_timestamp(
+            datetime.datetime.now(datetime.timezone.utc))
         hkdf = self.get_password_authentication_key(user_id_for_srp,
                                                     self.password,
                                                     hex_to_long(srp_b_hex),
@@ -202,13 +214,13 @@ class AWSSRP(object):
         hmac_obj = hmac.new(hkdf, msg, digestmod=hashlib.sha256)
         signature_string = base64.standard_b64encode(hmac_obj.digest())
         response = {'TIMESTAMP': timestamp,
-                    'USERNAME': user_id_for_srp,
+                    'USERNAME': internal_username,
                     'PASSWORD_CLAIM_SECRET_BLOCK': secret_block_b64,
                     'PASSWORD_CLAIM_SIGNATURE':
                         signature_string.decode('utf-8')}
         if self.client_secret is not None:
             response.update({
                 "SECRET_HASH":
-                self.get_secret_hash(self.username, self.client_id,
+                self.get_secret_hash(internal_username, self.client_id,
                                      self.client_secret)})
         return response
