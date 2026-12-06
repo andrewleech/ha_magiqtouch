@@ -1,4 +1,4 @@
-from mandate.client import Cognito
+from .client import Cognito
 
 __version__ = "2.0.1"
 

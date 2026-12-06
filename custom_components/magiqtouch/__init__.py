@@ -1,9 +1,4 @@
 """The Seeley MagIQtouch integration."""
-import sys
-from pathlib import Path
-
-__vendor__ = str(Path(__file__).parent / "vendor")
-sys.path.append(__vendor__)
 
 import logging
 import asyncio
@@ -13,8 +8,10 @@ import voluptuous as vol
 from homeassistant.components.climate import DOMAIN as CLIMATE_DOMAIN
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
+    UpdateFailed,
 )
 from .magiqtouch import MagIQtouch_Driver
 from .const import (
@@ -53,60 +50,39 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         hass=hass,
         config_entry=entry,
     )
-    coordinator = MagIQtouchCoordinator(hass, driver)
-
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = dict(
-        driver=driver,
-        coordinator=coordinator,
-    )
-
     driver.set_verbose(entry.options.get(CONF.VERBOSE, False), initial=True)
+    try:
+        if state := entry.data.get(CONF.SYS_STATE):
+            driver.set_system_state(SystemDetails.from_dict(state))
+        if zones := entry.data.get(CONF.ZONES):
+            driver.zone_list = [ZoneType(*cz) for cz in zones]
+        if state := entry.data.get(CONF.STATE):
+            driver.current_state = RemoteStatus.from_dict(state)
 
-    if state := entry.data.get(CONF.SYS_STATE):
-        driver.set_system_state(SystemDetails.from_dict(state))
-    else:
-        _LOGGER.warning("CONF.SYS_STATE missing")
         await driver.full_refresh(initial=True)
+    except ConfigEntryAuthFailed:
+        await driver.logout()
+        raise
+    except Exception as exc:
+        await driver.logout()
+        raise ConfigEntryNotReady("Unable to refresh MagIQtouch controller") from exc
 
-    if zones := entry.data.get(CONF.ZONES):
-        driver.zone_list = [ZoneType(*cz) for cz in zones]
-    else:
-        _LOGGER.warning("CONF.ZONES missing")
-        await driver.full_refresh(initial=True)
-
-    if state := entry.data.get(CONF.STATE):
-        driver.current_state = RemoteStatus.from_dict(state)
-    if driver.current_state.runningMode == "":
-        _LOGGER.warning("CONF.STATE missing")
-        await driver.full_refresh(initial=True)
-
+    coordinator = MagIQtouchCoordinator(hass, driver, entry)
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
+        "driver": driver,
+        "coordinator": coordinator,
+    }
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    # listen for changes to the configuration options
-    entry.async_on_unload(entry.add_update_listener(options_update_listener))
     return True
-
-
-async def options_update_listener(hass, config_entry):
-    """Handle options update."""
-    driver = hass.data[DOMAIN][config_entry.entry_id]["driver"]
-    driver.set_verbose(config_entry.options.get(CONF.VERBOSE, False))
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
     """Unload a config entry."""
-    unload_ok = all(
-        await asyncio.gather(
-            *[
-                hass.config_entries.async_forward_entry_unload(entry, component)
-                for component in PLATFORMS
-            ]
-        )
-    )
-    driver = hass.data[DOMAIN][entry.entry_id]["driver"]
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    driver = hass.data[DOMAIN].pop(entry.entry_id)["driver"]
     await driver.logout()
-
-    return unload_ok
+    return True
 
 
 class MagIQtouchCoordinator(DataUpdateCoordinator):
@@ -114,12 +90,13 @@ class MagIQtouchCoordinator(DataUpdateCoordinator):
 
     controller: MagIQtouch_Driver
 
-    def __init__(self, hass, controller):
+    def __init__(self, hass, controller, entry):
         """Initialize my coordinator."""
         super().__init__(
             hass,
             _LOGGER,
             name="MagIQtouch",
+            config_entry=entry,
             update_interval=SCAN_INTERVAL,
         )
         self.controller = controller
@@ -136,8 +113,25 @@ class MagIQtouchCoordinator(DataUpdateCoordinator):
         """
         try:
             return await self.controller.refresh_state()
+        except ConfigEntryAuthFailed:
+            raise
         except Exception as ex:
             _LOGGER.warning(
                 "Updating the state failed, will retry with login: %s(%s)" % (type(ex), ex)
             )
-            await self.controller.login()
+            if not await self.controller.login():
+                raise ConfigEntryAuthFailed("MagIQtouch authentication rejected") from ex
+            try:
+                return await self.controller.refresh_state()
+            except ConfigEntryAuthFailed:
+                raise
+            except asyncio.TimeoutError as retry_ex:
+                if self.controller.has_confirmed_state:
+                    _LOGGER.warning(
+                        "MagIQtouch cloud sent no state after login; "
+                        "retaining the last controller-confirmed state"
+                    )
+                    return None
+                raise UpdateFailed("MagIQtouch state refresh failed after login") from retry_ex
+            except Exception as retry_ex:
+                raise UpdateFailed("MagIQtouch state refresh failed after login") from retry_ex

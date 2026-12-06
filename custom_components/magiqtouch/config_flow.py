@@ -1,4 +1,5 @@
 """Config flow for Seeley MagIQtouch integration."""
+
 import logging
 from typing import Any, Dict
 
@@ -37,17 +38,19 @@ async def validate_input(hass: core.HomeAssistant, data):
     try:
         if not await driver.login():
             raise InvalidAuth
+        await driver.startup()
+    except InvalidAuth:
+        raise
+    except exceptions.ConfigEntryAuthFailed as e:
+        raise InvalidAuth from e
     except Exception as e:
-        import traceback
-
-        trace_text = traceback.format_exc()
-        _LOGGER.error(f"Could not connect: {str(e)} {trace_text}")
-        if "InvalidSignatureException" in trace_text:
-            raise InvalidTime
-        raise CannotConnect
+        error_text = f"{type(e).__name__}: {e}"
+        _LOGGER.debug("Could not connect to MagIQtouch: %s", error_text)
+        if "InvalidSignatureException" in error_text:
+            raise InvalidTime from e
+        raise CannotConnect from e
 
     # Return info that you want to store in the config entry.
-    await driver.startup()
     return driver.update_config_data(data)
 
 
@@ -55,7 +58,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call
     """Handle a config flow for Seeley MagIQtouch."""
 
     VERSION = 1
-    CONNECTION_CLASS = config_entries.CONN_CLASS_CLOUD_POLL
 
     async def async_step_user(self, user_input=None):
         """Handle the initial step."""
@@ -83,6 +85,41 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call
             step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
         )
 
+    async def async_step_reauth(self, entry_data):
+        """Start reauthentication for the existing account."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input=None):
+        """Validate replacement credentials without replacing the entry."""
+        entry = self._get_reauth_entry()
+        schema = vol.Schema({vol.Required(CONF.PASSWORD): str})
+        errors = {}
+        if user_input is not None:
+            data = {**entry.data, CONF.PASSWORD: user_input[CONF.PASSWORD]}
+            try:
+                info = await validate_input(self.hass, data)
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
+            except CannotConnect:
+                errors["base"] = "cannot_connect"
+            except InvalidTime:
+                errors["base"] = "invalid_system_time"
+            else:
+                old_mac = entry.data.get(CONF.SYS_STATE, {}).get(
+                    "Wifi_Module", {}
+                ).get("MacAddressId")
+                new_mac = info.get(CONF.SYS_STATE, {}).get(
+                    "Wifi_Module", {}
+                ).get("MacAddressId")
+                if old_mac and old_mac != new_mac:
+                    return self.async_abort(reason="wrong_device")
+                return self.async_update_reload_and_abort(
+                    entry, data_updates={CONF.PASSWORD: user_input[CONF.PASSWORD]}
+                )
+        return self.async_show_form(
+            step_id="reauth_confirm", data_schema=schema, errors=errors
+        )
+
     @staticmethod
     @callback
     def async_get_options_flow(
@@ -92,11 +129,11 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call
         return OptionsFlowHandler()
 
 
-class OptionsFlowHandler(config_entries.OptionsFlow):
+class OptionsFlowHandler(config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> Dict[str, Any]:
         """Manage the options."""
         if user_input is not None:
-            return self.async_create_entry(title="Settings", options=user_input)
+            return self.async_create_entry(title="Settings", data=user_input)
 
         current_options = self.config_entry.options or {}
 
