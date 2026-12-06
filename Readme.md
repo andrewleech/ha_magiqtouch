@@ -45,6 +45,30 @@ In the HA devices section you should now be able to add a MagIQtouch device, it 
 the same ones used in the official Seeley phone app.
 
 
+### Login and reauthentication troubleshooting
+
+MagIQtouch cloud login has recently been unreliable in at least one observed case:
+a previously working password was rejected by both the official mobile app and
+the integration. An independent AWS Cognito SDK test also failed. Resetting the
+MagIQtouch account password in the official mobile app restored access, including
+Home Assistant reauthentication. The underlying service-side cause is unknown.
+
+If you receive an invalid authentication error:
+
+1. Verify that you can sign out and sign back into the official MagIQtouch mobile
+   app with your current credentials. The Seeley International website login is
+   separate from the MagIQtouch account.
+2. If the app also rejects a previously working password, use its password reset
+   option and confirm that the new password works.
+3. Reauthenticate the existing Home Assistant integration using the working email
+   and password. Do not delete the integration or reset the physical controller
+   just to resolve a login error.
+
+If the official app accepts your credentials but Home Assistant still fails,
+report the integration version, Home Assistant version and sanitised error logs
+in the issue tracker. Never include passwords, authentication tokens or account
+identifiers.
+
 ### Disclaimer
 This package is in no way related to Seeley and they bear no responsibility over its use or maintenance. It has been developed completly 
 independantly. Please use the github issue tracker to discuss any issues.
